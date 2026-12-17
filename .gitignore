@@ -1,0 +1,8 @@
+node_modules/
+.env
+local.properties
+.gradle/
+build/
+.idea/
+*.iml
+.DS_Store
