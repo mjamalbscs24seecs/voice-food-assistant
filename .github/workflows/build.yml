@@ -24,6 +24,8 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: android
@@ -40,3 +42,14 @@ jobs:
         with:
           name: voice-food-assistant-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+      - name: Name the APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk voice-food-assistant.apk
+      - name: Publish the APK as the "latest" download
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest app build
+          body: "Debug APK built from the newest commit on main. Install it on an Android phone (allow installs from unknown sources)."
+          prerelease: true
+          files: android/voice-food-assistant.apk

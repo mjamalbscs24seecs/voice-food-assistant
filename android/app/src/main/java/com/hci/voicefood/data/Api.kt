@@ -15,7 +15,9 @@ class ApiException(message: String) : IOException(message)
 
 /** Talks to the Node.js backend. All prices and totals come from the backend. */
 class Api(baseUrl: String) {
-    private val base = baseUrl.trimEnd('/') + "/api"
+    /** Server address, e.g. http://192.168.1.5:3000/. Can be changed from Settings. */
+    @Volatile var baseUrl: String = baseUrl
+    private val base get() = baseUrl.trim().trimEnd('/') + "/api"
     private val json = "application/json".toMediaType()
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)

@@ -583,8 +583,25 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
 
+            SectionTitle("Server")
+            Text(
+                "Address of the backend on your PC, for example 192.168.1.5:3000. The phone and PC must be on the same Wi-Fi.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            var server by remember { mutableStateOf(vm.serverUrl) }
+            OutlinedTextField(
+                value = server,
+                onValueChange = { server = it },
+                label = { Text("Server address") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            )
+            Button(onClick = { vm.updateServerUrl(server); server = vm.serverUrl }, modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp)) {
+                Text("Save and connect")
+            }
+
             SectionTitle("About")
-            Text("Backend: ${BuildConfig.BACKEND_URL}", style = MaterialTheme.typography.bodySmall)
+            Text("Backend: ${vm.serverUrl}", style = MaterialTheme.typography.bodySmall)
             Text(
                 "Academic prototype for an HCI course at NUST SEECS. Not affiliated with any food delivery company.",
                 style = MaterialTheme.typography.bodySmall,

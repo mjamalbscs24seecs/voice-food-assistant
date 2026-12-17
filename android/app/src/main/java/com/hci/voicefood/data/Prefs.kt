@@ -37,6 +37,11 @@ class Prefs(context: Context) {
         get() = sp.getString("recognitionLanguage", "en-IN") ?: "en-IN"
         set(v) = sp.edit().putString("recognitionLanguage", v).apply()
 
+    /** Backend server address; empty means the address built into the app. */
+    var serverUrl: String
+        get() = sp.getString("serverUrl", "") ?: ""
+        set(v) = sp.edit().putString("serverUrl", v).apply()
+
     var participantId: String
         get() = sp.getString("participantId", "") ?: ""
         set(v) = sp.edit().putString("participantId", v).apply()

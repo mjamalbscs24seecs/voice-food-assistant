@@ -57,7 +57,7 @@ private data class Snapshot(val cart: List<CartLine>, val totals: Totals)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
-    private val api = Api(BuildConfig.BACKEND_URL)
+    private val api = Api(prefs.serverUrl.ifBlank { BuildConfig.BACKEND_URL })
     val speech = SpeechController(app)
     private val speaker = Speaker(app).also { it.rate = prefs.speechRate }
     private val locationHelper = LocationHelper(app)
@@ -130,6 +130,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var speechRate by mutableStateOf(prefs.speechRate)
         private set
     var recognitionLanguage by mutableStateOf(prefs.recognitionLanguage)
+        private set
+
+    var serverUrl by mutableStateOf(api.baseUrl)
         private set
 
     // ---- Usability study ----
@@ -640,6 +643,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun revokeMicConsent() { prefs.micConsent = false }
     fun updateParticipant(id: String) { participantId = id.trim(); prefs.participantId = id.trim() }
     fun updateCondition(c: String) { studyCondition = c; prefs.studyCondition = c }
+
+    /** Point the app at another server (e.g. the PC's Wi-Fi address) and reload. */
+    fun updateServerUrl(raw: String) {
+        var url = raw.trim()
+        if (url.isBlank()) url = BuildConfig.BACKEND_URL
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
+        if (!Regex(":\\d+").containsMatchIn(url.substringAfter("://")) && url.startsWith("http://")) {
+            url = url.trimEnd('/') + ":3000"
+        }
+        if (!url.endsWith("/")) url += "/"
+        api.baseUrl = url
+        serverUrl = url
+        prefs.serverUrl = if (url == BuildConfig.BACKEND_URL) "" else url
+        loadRestaurants()
+    }
 
     // ===================== Usability study =====================
 
