@@ -1,4 +1,7 @@
-require('dotenv').config();
+// Settings come from .env, or from settings.txt (same format) if you prefer a plain text file.
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('dotenv').config({ path: path.join(__dirname, '..', 'settings.txt') });
 const { createStore } = require('./store');
 const { createApp } = require('./app');
 
