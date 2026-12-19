@@ -1,0 +1,418 @@
+package com.hci.voicefood.agent
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.hci.voicefood.BuildConfig
+import com.hci.voicefood.data.Api
+import com.hci.voicefood.data.Prefs
+import com.hci.voicefood.speech.Speaker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.coroutines.resume
+
+/**
+ * Voice agent that works on top of any app.
+ *
+ * A floating mic bubble is drawn over other apps. Tap it and say what you want
+ * ("sasta zinger burger Foodpanda se cart mein daalo"). The agent then repeats:
+ * read the screen -> ask the backend planner for ONE next action -> perform it,
+ * until the planner says done, asks you a question, or you tap the bubble to stop.
+ *
+ * It never presses pay / place order and never types passwords or codes: both the
+ * backend and this class check that.
+ */
+class AgentService : AccessibilityService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var job: Job? = null
+    private lateinit var prefs: Prefs
+    private lateinit var speaker: Speaker
+    private var recognizer: SpeechRecognizer? = null
+
+    private var windowManager: WindowManager? = null
+    private var overlay: LinearLayout? = null
+    private var bubble: ImageView? = null
+    private var status: TextView? = null
+    private var params: WindowManager.LayoutParams? = null
+
+    private val finalStep = Regex(
+        "\\b(place (my )?order|pay( now)?|payment|confirm (order|payment|and pay)|order now|buy now|complete (order|purchase)|proceed to pay|submit order)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // ============================================================ lifecycle
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        prefs = Prefs(this)
+        speaker = Speaker(this).also { it.rate = prefs.speechRate }
+        showBubble()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+
+    override fun onInterrupt() {
+        stopTask("Stopped.")
+    }
+
+    override fun onDestroy() {
+        job?.cancel()
+        scope.cancel()
+        recognizer?.destroy()
+        if (::speaker.isInitialized) speaker.shutdown()
+        overlay?.let { runCatching { windowManager?.removeView(it) } }
+        super.onDestroy()
+    }
+
+    private val running get() = job?.isActive == true
+
+    // ============================================================ floating bubble
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun showBubble() {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+
+        val size = dp(58)
+        val mic = ImageView(this).apply {
+            setImageResource(android.R.drawable.ic_btn_speak_now)
+            setColorFilter(Color.WHITE)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#C62828")) }
+            elevation = dp(6).toFloat()
+            contentDescription = "Voice agent. Tap to speak, tap again to stop."
+            layoutParams = LinearLayout.LayoutParams(size, size)
+        }
+        val label = TextView(this).apply {
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 13f
+            maxWidth = dp(240)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.parseColor("#F2FFFFFF")) }
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(6) }
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(mic)
+            addView(label)
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = resources.displayMetrics.widthPixels - size - dp(12)
+            y = resources.displayMetrics.heightPixels / 3
+        }
+
+        // Drag to move, tap to start or stop.
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+        mic.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; startX = lp.x; startY = lp.y; moved = false; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downX; val dy = ev.rawY - downY
+                    if (moved || dx * dx + dy * dy > dp(8) * dp(8)) {
+                        moved = true
+                        lp.x = startX + dx.toInt(); lp.y = startY + dy.toInt()
+                        runCatching { wm.updateViewLayout(box, lp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> { if (!moved) onBubbleTap(); true }
+                else -> false
+            }
+        }
+
+        runCatching { wm.addView(box, lp) }
+        overlay = box; bubble = mic; status = label; params = lp
+    }
+
+    private fun setStatus(text: String?) {
+        val s = status ?: return
+        if (text.isNullOrBlank()) { s.visibility = View.GONE; return }
+        s.text = text
+        s.visibility = View.VISIBLE
+    }
+
+    private fun setListening(on: Boolean) {
+        (bubble?.background as? GradientDrawable)?.setColor(Color.parseColor(if (on) "#2E7D32" else "#C62828"))
+    }
+
+    private fun onBubbleTap() {
+        if (running) { stopTask("Stopped."); return }
+        job = scope.launch { runFromVoice() }
+    }
+
+    private fun stopTask(message: String) {
+        job?.cancel()
+        job = null
+        recognizer?.cancel()
+        setListening(false)
+        if (::speaker.isInitialized) speaker.speak(message)
+        setStatus(message)
+        scope.launch { delay(2500); if (!running) setStatus(null) }
+    }
+
+    // ============================================================ voice
+
+    private fun micAllowed() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Listens once and returns what was said, or null. */
+    private suspend fun listen(prompt: String): String? {
+        if (!micAllowed()) {
+            setStatus("Open the Voice Food app once and allow the microphone.")
+            speaker.speak("Please open the Voice Food app once and allow the microphone.")
+            return null
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setStatus("Speech recognition is not available on this phone.")
+            return null
+        }
+        setStatus(prompt)
+        setListening(true)
+        val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        val heard = suspendCancellableCoroutine<String?> { cont ->
+            r.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle?) {
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (cont.isActive) cont.resume(text?.takeIf { it.isNotBlank() })
+                }
+                override fun onError(error: Int) { if (cont.isActive) cont.resume(null) }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        ?.takeIf { it.isNotBlank() }?.let { setStatus("\"$it\"") }
+                }
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.recognitionLanguage)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            }
+            r.startListening(intent)
+            cont.invokeOnCancellation { r.cancel() }
+        }
+        setListening(false)
+        return heard
+    }
+
+    private suspend fun say(text: String) {
+        if (text.isBlank()) return
+        setStatus(text)
+        if (prefs.speakReplies) speaker.speak(text)
+    }
+
+    /** Waits roughly as long as the sentence takes to speak, so the mic does not hear it. */
+    private suspend fun waitForSpeech(text: String) {
+        if (prefs.speakReplies) delay((text.length * 65L).coerceIn(600L, 5000L))
+    }
+
+    // ============================================================ the agent loop
+
+    private suspend fun runFromVoice() {
+        speaker.stop()
+        val goal = listen("Listening... say what you want")
+        if (goal == null) { setStatus("I didn't catch that. Tap the mic to try again."); delay(2500); setStatus(null); return }
+        if (goal.trim().lowercase() in setOf("stop", "cancel", "ruk jao", "band karo")) { stopTask("Okay."); return }
+        runAgent(goal)
+    }
+
+    private suspend fun runAgent(goal: String) {
+        val api = Api(prefs.serverUrl.ifBlank { BuildConfig.BACKEND_URL })
+        val history = JSONArray()
+        val answers = JSONArray()
+        say("Got it: \"$goal\"")
+        var lastPackage = ""
+
+        for (step in 1..30) {
+            if (!scope.isActive || job?.isActive != true) return
+            delay(if (step == 1) 400 else 1300) // let the screen settle after the last action
+
+            val snap = ScreenReader.read(rootInActiveWindow)
+            lastPackage = snap.packageName
+            val body = JSONObject()
+                .put("goal", goal)
+                .put("history", history)
+                .put("answers", answers)
+                .put("screen", JSONObject()
+                    .put("package", snap.packageName)
+                    .put("appName", appName(snap.packageName))
+                    .put("elements", snap.elements))
+
+            val res = try {
+                api.agentStep(body)
+            } catch (e: Exception) {
+                say("I can't reach the Voice Food server. Open the Voice Food app once so it finds the server, then try again.")
+                return
+            }
+
+            var action = res.optString("action")
+            val target = if (res.isNull("target")) -1 else res.optInt("target", -1)
+            val text = res.optString("text").takeIf { !res.isNull("text") }.orEmpty()
+            var sentence = res.optString("say")
+
+            // Second safety check on the phone itself.
+            if (action == "tap" && target >= 0 && finalStep.containsMatchIn(snap.labelWithChildren(target))) {
+                action = "done"
+                sentence = "Your order is ready. Please check it and tap the order button yourself."
+            }
+
+            when (action) {
+                "done" -> { say(sentence.ifBlank { "Done." }); delay(4000); setStatus(null); return }
+                "ask_user" -> {
+                    say(sentence.ifBlank { "What should I do?" })
+                    waitForSpeech(sentence)
+                    val answer = listen("Listening for your answer...")
+                    if (answer == null || answer.trim().lowercase() in setOf("stop", "cancel", "ruk jao", "band karo")) {
+                        stopTask("Okay, stopped."); return
+                    }
+                    answers.put(answer)
+                    history.put(JSONObject().put("action", "ask_user").put("text", answer).put("result", "ok"))
+                    continue
+                }
+            }
+
+            if (sentence.isNotBlank()) say(sentence)
+            val ok = perform(action, target, text, res.optBoolean("submit", true), res.optString("direction", "down"), snap)
+            history.put(JSONObject()
+                .put("action", action)
+                .put("target", target)
+                .put("targetLabel", res.optString("targetLabel").ifBlank { if (target >= 0) snap.label(target) else "" })
+                .put("text", text)
+                .put("direction", res.optString("direction"))
+                .put("picked", res.optBoolean("picked"))
+                .put("added", res.optBoolean("added"))
+                .put("result", if (ok) "ok" else "failed")
+                .put("app", lastPackage))
+        }
+        say("I stopped after 30 steps. Tap the mic to tell me what to do next.")
+    }
+
+    // ============================================================ actions
+
+    private suspend fun perform(action: String, target: Int, text: String, submit: Boolean, direction: String, snap: ScreenSnapshot): Boolean =
+        when (action) {
+            "tap" -> snap.node(target)?.let { tap(it) } ?: false
+            "type" -> snap.node(target)?.let { type(it, text, submit) } ?: false
+            "scroll" -> scroll(if (target >= 0) snap.node(target) else null, direction != "up", snap)
+            "back" -> performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            "open_app" -> openApp(text)
+            "wait" -> { delay(1500); true }
+            else -> false
+        }
+
+    private suspend fun tap(node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node
+        while (n != null) {
+            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            n = n.parent
+        }
+        val r = Rect().also { node.getBoundsInScreen(it) }
+        return gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60)
+    }
+
+    private suspend fun type(node: AccessibilityNodeInfo, text: String, submit: Boolean): Boolean {
+        // Many apps open a separate search screen when the box is tapped, so tap first
+        // and then type into whatever text box has focus.
+        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        delay(700)
+        val field = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: node
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        val ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            delay(300)
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        return ok
+    }
+
+    private suspend fun scroll(target: AccessibilityNodeInfo?, down: Boolean, snap: ScreenSnapshot): Boolean {
+        val node = target?.takeIf { it.isScrollable } ?: snap.firstScrollable()
+        val act = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (node != null && node.performAction(act)) return true
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val (y1, y2) = if (down) dm.heightPixels * 0.7f to dm.heightPixels * 0.3f else dm.heightPixels * 0.3f to dm.heightPixels * 0.7f
+        return gesture(x, y1, x, y2, 350)
+    }
+
+    private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
+        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, ms)).build()
+        return suspendCancellableCoroutine { cont ->
+            val sent = dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+                override fun onCancelled(gestureDescription: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+            }, null)
+            if (!sent && cont.isActive) cont.resume(false)
+        }
+    }
+
+    private fun openApp(name: String): Boolean {
+        val want = name.lowercase().replace(" ", "")
+        if (want.isBlank()) return false
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(launcher, 0).map {
+            it.activityInfo.packageName to it.loadLabel(packageManager).toString().lowercase().replace(" ", "")
+        }
+        val pkg = apps.firstOrNull { it.second == want }?.first
+            ?: apps.firstOrNull { it.second.contains(want) || want.contains(it.second) && it.second.length > 3 }?.first
+            ?: apps.firstOrNull { it.first.lowercase().contains(want) }?.first
+            ?: return false
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching { startActivity(intent) }.isSuccess
+    }
+
+    private fun appName(pkg: String): String = runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault("")
+}

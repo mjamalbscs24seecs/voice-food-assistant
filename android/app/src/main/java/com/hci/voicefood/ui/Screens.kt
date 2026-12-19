@@ -583,6 +583,53 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
 
+            SectionTitle("Voice agent in other apps")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val agentOn = remember(vm.screen) {
+                val enabled = android.provider.Settings.Secure.getString(
+                    ctx.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                ).orEmpty()
+                enabled.contains("${ctx.packageName}/") && enabled.contains("AgentService")
+            }
+            Text(
+                if (agentOn) "The agent is on. A red mic bubble floats over every app. Tap it and say, for example: " +
+                    "\"Foodpanda se sasta zinger burger cart mein daalo\". Tap it again to stop."
+                else "Turn on the agent to order by voice inside Foodpanda and other apps. It reads the screen and taps " +
+                    "for you, step by step. It never presses pay or place order, and never types passwords or codes.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (!agentOn) {
+                Text(
+                    "Open the settings below, tap Downloaded apps (or Installed apps), then Voice Food agent, and turn it on. " +
+                        "If the switch is greyed out: open App info for Voice Food Assistant, tap the three dots at the top, " +
+                        "choose Allow restricted settings, then try again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                Button(
+                    onClick = {
+                        ctx.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(if (agentOn) "Agent settings" else "Turn on agent") }
+                OutlinedButton(
+                    onClick = {
+                        ctx.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:${ctx.packageName}"),
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("App info") }
+            }
+
             SectionTitle("Server")
             Text(
                 "Address of the backend on your PC, for example 192.168.1.5:3000. The phone and PC must be on the same Wi-Fi.",

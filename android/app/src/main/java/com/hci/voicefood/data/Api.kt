@@ -176,4 +176,7 @@ class Api(baseUrl: String) {
         },
         etaMinutes = o.optInt("etaMinutes"),
     )
+
+    /** Screen agent: send the goal, steps so far and the current screen; get ONE next action back. */
+    suspend fun agentStep(body: JSONObject): JSONObject = JSONObject(call("POST", "/agent/step", body))
 }

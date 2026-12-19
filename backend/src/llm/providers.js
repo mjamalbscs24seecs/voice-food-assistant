@@ -29,17 +29,19 @@ function requireKey(name) {
   return key;
 }
 
+// Each provider takes (userMessage, timeoutMs, opts) where opts can override the
+// system prompt and the Gemini response schema (used by the screen agent).
 const providers = {
-  async gemini(userMessage, timeoutMs) {
+  async gemini(userMessage, timeoutMs, opts = {}) {
     const key = requireKey('GEMINI_API_KEY');
     const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
     const data = await postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { 'x-goog-api-key': key },
       {
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        systemInstruction: { parts: [{ text: opts.system || SYSTEM_PROMPT }] },
         contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: GEMINI_SCHEMA }
+        generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: opts.schema || GEMINI_SCHEMA }
       },
       timeoutMs
     );
@@ -47,7 +49,7 @@ const providers = {
     return parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('');
   },
 
-  async claude(userMessage, timeoutMs) {
+  async claude(userMessage, timeoutMs, opts = {}) {
     const key = requireKey('ANTHROPIC_API_KEY');
     const data = await postJson(
       'https://api.anthropic.com/v1/messages',
@@ -55,7 +57,7 @@ const providers = {
       {
         model: process.env.CLAUDE_MODEL || 'claude-haiku-5-5',
         max_tokens: 1024,
-        system: SYSTEM_PROMPT,
+        system: opts.system || SYSTEM_PROMPT,
         messages: [{ role: 'user', content: userMessage }]
       },
       timeoutMs
@@ -63,7 +65,7 @@ const providers = {
     return (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
   },
 
-  async openai(userMessage, timeoutMs) {
+  async openai(userMessage, timeoutMs, opts = {}) {
     const key = requireKey('OPENAI_API_KEY');
     const data = await postJson(
       'https://api.openai.com/v1/chat/completions',
@@ -72,7 +74,7 @@ const providers = {
         model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'system', content: opts.system || SYSTEM_PROMPT },
           { role: 'user', content: userMessage }
         ]
       },

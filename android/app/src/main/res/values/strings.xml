@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Voice Food Assistant</string>
+    <string name="agent_service_label">Voice Food agent</string>
+    <string name="agent_service_description">Lets you order food by voice in other apps such as Foodpanda. When you tap the floating mic and say what you want, it reads the text on the current screen and taps, types and scrolls for you, step by step. It only reads the screen while a task you asked for is running, never presses pay or place order, and never types passwords or codes. Screen text is sent to your own Voice Food server and its AI provider to choose the next step.</string>
 </resources>

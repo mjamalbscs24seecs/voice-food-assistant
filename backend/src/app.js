@@ -5,6 +5,7 @@ const { interpret } = require('./llm');
 const { handleInterpretation, priceCart, applyActions } = require('./services/cartEngine');
 const { pickCandidate } = require('./services/matcher');
 const discovery = require('./services/discovery');
+const { planStep } = require('./agent/planner');
 const { DEFAULT_LOCATION } = require('./data/menu');
 
 const { tokens, closeTokens } = require('./services/text');
@@ -20,7 +21,7 @@ const MAX_TRANSCRIPT = 500;
 function createApp(store) {
   const app = express();
   app.use(cors());
-  app.use(express.json({ limit: '100kb' }));
+  app.use(express.json({ limit: '400kb' }));
 
   const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -192,6 +193,21 @@ function createApp(store) {
   }));
 
   /** Touch edits and clarification taps use the same validation path. body: { restaurantId, cart, actions } */
+  /**
+   * Screen agent: the phone sends the spoken goal, the steps so far and the
+   * current screen's elements; the reply is ONE next action (see agent/planner.js).
+   */
+  app.post('/api/agent/step', wrap(async (req, res) => {
+    const body = req.body || {};
+    if (!String(body.goal || '').trim()) return res.status(400).json({ error: 'goal is required' });
+    const started = Date.now();
+    const result = await planStep(body);
+    const screen = body.screen || {};
+    console.log(`[agent] step ${result.step} in ${screen.package || '?'}: ${result.action}` +
+      `${result.targetLabel ? ` "${result.targetLabel}"` : ''} (${result.source}, ${Date.now() - started} ms)`);
+    res.json(result);
+  }));
+
   app.post('/api/cart/apply', wrap(async (req, res) => {
     const { restaurantId, cart = [], actions = [], lastItemId = null } = req.body || {};
     const restaurant = await loadRestaurant(restaurantId, res);
