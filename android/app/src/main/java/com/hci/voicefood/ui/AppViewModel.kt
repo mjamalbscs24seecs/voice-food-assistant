@@ -27,7 +27,10 @@ import com.hci.voicefood.speech.Speaker
 import com.hci.voicefood.speech.SpeechController
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 enum class Screen { Restaurants, Menu, Review, Confirmed, Orders, Settings }
@@ -154,8 +157,83 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ===================== Navigation =====================
 
     fun loadRestaurants() = launchSafely {
+        try {
+            restaurants = api.restaurants(location?.first, location?.second)
+        } catch (e: java.io.IOException) {
+            if (e is com.hci.voicefood.data.ApiException) throw e
+            // Server not reachable (e.g. the built-in emulator address on a real phone):
+            // look for the backend on this Wi-Fi network once, then retry.
+            serverSearchLock.withLock {
+                if (!autoSearchDone) { autoSearchDone = true; searchForServer() }
+            }
+            try {
+                restaurants = api.restaurants(location?.first, location?.second)
+            } catch (e2: java.io.IOException) {
+                if (e2 is com.hci.voicefood.data.ApiException) throw e2
+                throw java.io.IOException(cantReach())
+            }
+        }
+    }
+
+    // ===================== Finding the backend on the Wi-Fi =====================
+
+    private var autoSearchDone = false
+    private val serverSearchLock = Mutex()
+    var searchingServer by mutableStateOf(false)
+        private set
+
+    private fun cantReach() =
+        "Can't reach the server at ${api.baseUrl}. Start the backend on your laptop, put the phone on the same " +
+            "Wi-Fi, then tap Find server in Settings (or type the laptop's address there)."
+
+    /** Settings button: scan the Wi-Fi for the backend and connect to it. */
+    fun findServerNow() = launchSafely {
+        if (searchForServer() == null) throw java.io.IOException(cantReach())
         restaurants = api.restaurants(location?.first, location?.second)
     }
+
+    /** Tries port 3000 on every address of the phone's local networks. Returns the URL it saved, or null. */
+    private suspend fun searchForServer(): String? {
+        searchingServer = true
+        locationNote = "Looking for the server on your Wi-Fi..."
+        try {
+            val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val prefixes = java.net.NetworkInterface.getNetworkInterfaces().toList()
+                    .filter { it.isUp && !it.isLoopback }
+                    .flatMap { it.inetAddresses.toList() }
+                    .filterIsInstance<java.net.Inet4Address>()
+                    .filter { it.isSiteLocalAddress }
+                    .map { it.hostAddress!!.substringBeforeLast('.') }
+                    .distinct()
+                val candidates = prefixes.flatMap { p -> (1..254).map { "$p.$it" } }
+                var hit: String? = null
+                for (batch in candidates.chunked(64)) {
+                    val results = kotlinx.coroutines.coroutineScope {
+                        batch.map { ip -> async { if (isBackend(ip)) ip else null } }.map { it.await() }
+                    }
+                    hit = results.firstOrNull { it != null }
+                    if (hit != null) break
+                }
+                hit
+            } ?: return null
+            updateServerUrl("http://$found:3000/", reload = false)
+            return serverUrl
+        } finally {
+            searchingServer = false
+            locationNote = if (location != null) "Using your current location" else ""
+        }
+    }
+
+    private fun isBackend(ip: String): Boolean = runCatching {
+        val c = java.net.URL("http://$ip:3000/api/health").openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 700
+        c.readTimeout = 1200
+        try {
+            c.responseCode == 200 && c.inputStream.bufferedReader().readText().contains("\"ok\":true")
+        } finally {
+            c.disconnect()
+        }
+    }.getOrDefault(false)
 
     // ===================== Location =====================
 
@@ -645,7 +723,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updateCondition(c: String) { studyCondition = c; prefs.studyCondition = c }
 
     /** Point the app at another server (e.g. the PC's Wi-Fi address) and reload. */
-    fun updateServerUrl(raw: String) {
+    fun updateServerUrl(raw: String, reload: Boolean = true) {
         var url = raw.trim()
         if (url.isBlank()) url = BuildConfig.BACKEND_URL
         if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
@@ -656,7 +734,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         api.baseUrl = url
         serverUrl = url
         prefs.serverUrl = if (url == BuildConfig.BACKEND_URL) "" else url
-        loadRestaurants()
+        autoSearchDone = false
+        if (reload) loadRestaurants()
     }
 
     // ===================== Usability study =====================

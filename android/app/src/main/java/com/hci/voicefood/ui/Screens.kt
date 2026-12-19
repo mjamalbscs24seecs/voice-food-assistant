@@ -596,9 +596,19 @@ fun SettingsScreen(vm: AppViewModel) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             )
-            Button(onClick = { vm.updateServerUrl(server); server = vm.serverUrl }, modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp)) {
-                Text("Save and connect")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                Button(onClick = { vm.updateServerUrl(server); server = vm.serverUrl }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Save and connect")
+                }
+                OutlinedButton(
+                    onClick = { vm.findServerNow() },
+                    enabled = !vm.searchingServer,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(if (vm.searchingServer) "Searching..." else "Find server")
+                }
             }
+            LaunchedEffect(vm.serverUrl) { server = vm.serverUrl }
 
             SectionTitle("About")
             Text("Backend: ${vm.serverUrl}", style = MaterialTheme.typography.bodySmall)
