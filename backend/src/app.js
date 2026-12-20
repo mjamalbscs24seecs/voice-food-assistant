@@ -104,7 +104,10 @@ function createApp(store) {
     };
     const priced = restaurant ? priceCart(restaurant, cart) : { lines: [], totals: priceCartEmpty() };
     const base = { cart: priced.lines, totals: priced.totals, changes: [], clarification: null, problems: [], lastItemId, restaurantId: restaurant ? restaurant._id : null };
-    const done = (body) => res.json({ ...base, ...body, ...meta, latencyMs: Date.now() - started });
+    const done = (body) => {
+      console.log(`[voice] "${text.slice(0, 120)}" -> ${body.intent} (${meta.source || base.source || '?'}${meta.fallbackReason ? ', fell back to rules' : ''})`);
+      return res.json({ ...base, ...body, ...meta, latencyMs: Date.now() - started });
+    };
 
     if (interpretation.intent === 'search') {
       const found = discovery.search(all, location, interpretation.search || {});
@@ -203,8 +206,10 @@ function createApp(store) {
     const started = Date.now();
     const result = await planStep(body);
     const screen = body.screen || {};
+    if (result.step === 1) console.log(`[agent] goal: "${String(body.goal).slice(0, 200)}"`);
     console.log(`[agent] step ${result.step} in ${screen.package || '?'}: ${result.action}` +
-      `${result.targetLabel ? ` "${result.targetLabel}"` : ''} (${result.source}, ${Date.now() - started} ms)`);
+      `${result.targetLabel ? ` "${result.targetLabel}"` : ''}${result.text ? ` text="${String(result.text).slice(0, 60)}"` : ''}` +
+      ` (${result.source}, ${Date.now() - started} ms)${result.reason ? ` - ${String(result.reason).slice(0, 160)}` : ''}`);
     res.json(result);
   }));
 

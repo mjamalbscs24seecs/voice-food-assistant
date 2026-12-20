@@ -529,6 +529,7 @@ fun SettingsScreen(vm: AppViewModel) {
 
             SectionTitle("Feedback and display")
             SwitchRow("Speak replies aloud", vm.speakReplies, vm::updateSpeakReplies)
+            SwitchRow("Hands-free: keep listening after each reply", vm.handsFree, vm::updateHandsFree)
             SwitchRow("Reduce motion", vm.reduceMotion, vm::updateReduceMotion)
             SwitchRow("Larger text", vm.largeText, vm::updateLargeText)
             Text("Speech rate: ${"%.1f".format(vm.speechRate)}x")

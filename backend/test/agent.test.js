@@ -66,3 +66,9 @@ test('rejects unknown actions and missing elements', () => {
   assert.strictEqual(guardAction({ action: 'tap_anywhere', say: '' }, []).action, 'ask_user');
   assert.strictEqual(guardAction({ action: 'tap', target: 99, say: '' }, []).action, 'scroll');
 });
+
+test('leaves the assistant app and opens Foodpanda when no app is named', async () => {
+  const r = await planStep({ goal: 'cheap zinger burger add to cart', screen: { package: 'com.hci.voicefood', elements: [{ i: 0, text: 'Start voice order', click: true }] }, history: [] });
+  assert.strictEqual(r.action, 'open_app');
+  assert.strictEqual(r.text, 'foodpanda');
+});

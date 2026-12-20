@@ -12,6 +12,8 @@ const { providers } = require('../llm/providers');
 
 const ACTIONS = ['tap', 'type', 'scroll', 'back', 'open_app', 'wait', 'ask_user', 'done'];
 const MAX_STEPS = 30;
+const OWN_PACKAGE = 'com.hci.voicefood';
+const DEFAULT_APP = process.env.AGENT_DEFAULT_APP || 'foodpanda';
 
 // Buttons the agent must never press: the user does the final step themselves.
 const FINAL_STEP = /\b(place (my )?order|pay( now)?|payment|confirm (order|payment|and pay)|order now|buy now|complete (order|purchase)|checkout and pay|proceed to pay|submit order)\b/i;
@@ -29,6 +31,9 @@ compare results using the text on screen (price "Rs", rating, delivery minutes) 
 (cheapest if the user said cheap/sasta, best rated if good/best, fastest if fast/jaldi, otherwise best rated) ->
 choose options the user asked for (size, quantity) -> tap "Add to cart" -> then finish with action "done".
 Rules:
+- The "Voice Food Assistant" app (package com.hci.voicefood) is YOU, the assistant. Never tap its buttons. If it is on screen, open the food app instead.
+- If the goal names no app, use Foodpanda.
+- Use "done" only when the request is actually complete (item added to cart, or the question answered from the screen) or the next step is paying.
 - Use only element numbers that exist on this screen. Prefer tapping the element whose own text names what you want.
 - If what you need is not visible, scroll the list ("down") before giving up. Do not repeat a failed action more than twice.
 - Pop-ups, ads, cookie or location prompts: close or skip them (tap "Not now", "Skip", "Close", "X", "Allow only while using" for location).
@@ -175,8 +180,9 @@ function planWithRules({ goal, screen, history }) {
   const matches = (s) => words.length > 0 && words.every((w) => s.toLowerCase().includes(w));
   const anyWord = (s) => words.some((w) => w.length > 2 && s.toLowerCase().includes(w));
 
-  if (app && !pkg.replace(/\s/g, '').includes(app) && !done('open_app')) {
-    return { action: 'open_app', text: app, say: `Opening ${app}.` };
+  const wantApp = app || DEFAULT_APP;
+  if (!pkg.replace(/\s/g, '').includes(wantApp) && !done('open_app')) {
+    return { action: 'open_app', text: wantApp, say: `Opening ${wantApp}.` };
   }
   if (!query) return { action: 'ask_user', say: 'What food should I look for?' };
 
@@ -257,6 +263,13 @@ async function planStep(input) {
   if (!goal) return { action: 'ask_user', say: 'What would you like me to do?', source: 'rules', step };
   if (step > MAX_STEPS) {
     return { action: 'done', say: 'I have tried many steps and stopped here. Tell me what to do next.', source: 'rules', step };
+  }
+
+  // The assistant's own app is never the place to do the task: go to the food app first.
+  const goalApp = parseGoal([goal, ...answers].join(' ')).app;
+  if (String(screen.package || '') === OWN_PACKAGE && !/voice ?food/i.test(goal) && !history.some((h) => h.action === 'open_app' && h.result !== 'failed')) {
+    const app = goalApp || DEFAULT_APP;
+    return { action: 'open_app', target: null, text: app, say: `Opening ${app}.`, source: 'rules', step, reason: 'left the assistant app' };
   }
 
   const provider = (process.env.LLM_PROVIDER || 'rules').toLowerCase();

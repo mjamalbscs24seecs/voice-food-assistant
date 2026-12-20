@@ -56,6 +56,15 @@ import kotlin.coroutines.resume
  */
 class AgentService : AccessibilityService() {
 
+    companion object {
+        /** The running agent, so the main app can hand it a request ("do this in Foodpanda"). */
+        @Volatile var instance: AgentService? = null
+            private set
+
+        private val STOP_WORDS = setOf("stop", "cancel", "ruk jao", "band karo", "bas", "that's all", "thats all",
+            "thank you", "thanks", "shukriya", "nothing", "no", "nahi", "kuch nahi")
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
     private lateinit var prefs: Prefs
@@ -80,6 +89,15 @@ class AgentService : AccessibilityService() {
         prefs = Prefs(this)
         speaker = Speaker(this).also { it.rate = prefs.speechRate }
         showBubble()
+        instance = this
+    }
+
+    /** Called by the main app: run [goal] now, then keep listening for follow-ups. */
+    fun startGoal(goal: String) {
+        scope.launch {
+            job?.cancel()
+            job = scope.launch { conversation(goal) }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -89,6 +107,7 @@ class AgentService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         job?.cancel()
         scope.cancel()
         recognizer?.destroy()
@@ -181,7 +200,7 @@ class AgentService : AccessibilityService() {
 
     private fun onBubbleTap() {
         if (running) { stopTask("Stopped."); return }
-        job = scope.launch { runFromVoice() }
+        job = scope.launch { conversation(null) }
     }
 
     private fun stopTask(message: String) {
@@ -243,25 +262,45 @@ class AgentService : AccessibilityService() {
         return heard
     }
 
-    private suspend fun say(text: String) {
+    /** Shows and speaks [text] without waiting (narration while the agent works). */
+    private fun say(text: String) {
         if (text.isBlank()) return
         setStatus(text)
         if (prefs.speakReplies) speaker.speak(text)
     }
 
-    /** Waits roughly as long as the sentence takes to speak, so the mic does not hear it. */
-    private suspend fun waitForSpeech(text: String) {
-        if (prefs.speakReplies) delay((text.length * 65L).coerceIn(600L, 5000L))
+    /** Shows and speaks [text] and waits until it has been spoken, so the mic does not hear it. */
+    private suspend fun sayAndWait(text: String) {
+        if (text.isBlank()) return
+        setStatus(text)
+        if (prefs.speakReplies) speaker.speakAndWait(text) else delay(800)
     }
+
+    private fun isStop(text: String) = text.trim().lowercase().trimEnd('.', '!') in STOP_WORDS
 
     // ============================================================ the agent loop
 
-    private suspend fun runFromVoice() {
+    /**
+     * Hands-free conversation: run a request, then keep listening for the next one
+     * until the user says "stop"/"bas" or stays silent twice. One tap starts it.
+     */
+    private suspend fun conversation(firstGoal: String?) {
         speaker.stop()
-        val goal = listen("Listening... say what you want")
-        if (goal == null) { setStatus("I didn't catch that. Tap the mic to try again."); delay(2500); setStatus(null); return }
-        if (goal.trim().lowercase() in setOf("stop", "cancel", "ruk jao", "band karo")) { stopTask("Okay."); return }
-        runAgent(goal)
+        var goal = firstGoal ?: listen("Listening... say what you want")
+        var silent = 0
+        while (true) {
+            if (goal == null) {
+                if (++silent >= 2) break
+                goal = listen("Still listening... say what you want, or \"stop\"")
+                continue
+            }
+            if (isStop(goal)) { sayAndWait("Okay."); break }
+            silent = 0
+            runAgent(goal)
+            goal = listen("Anything else? Listening...")
+        }
+        setListening(false)
+        setStatus(null)
     }
 
     private suspend fun runAgent(goal: String) {
@@ -289,7 +328,7 @@ class AgentService : AccessibilityService() {
             val res = try {
                 api.agentStep(body)
             } catch (e: Exception) {
-                say("I can't reach the Voice Food server. Open the Voice Food app once so it finds the server, then try again.")
+                sayAndWait("I can't reach the Voice Food server. Open the Voice Food app once so it finds the server, then try again.")
                 return
             }
 
@@ -305,14 +344,11 @@ class AgentService : AccessibilityService() {
             }
 
             when (action) {
-                "done" -> { say(sentence.ifBlank { "Done." }); delay(4000); setStatus(null); return }
+                "done" -> { sayAndWait(sentence.ifBlank { "Done." }); return }
                 "ask_user" -> {
-                    say(sentence.ifBlank { "What should I do?" })
-                    waitForSpeech(sentence)
+                    sayAndWait(sentence.ifBlank { "What should I do?" })
                     val answer = listen("Listening for your answer...")
-                    if (answer == null || answer.trim().lowercase() in setOf("stop", "cancel", "ruk jao", "band karo")) {
-                        stopTask("Okay, stopped."); return
-                    }
+                    if (answer == null || isStop(answer)) { sayAndWait("Okay, stopped."); return }
                     answers.put(answer)
                     history.put(JSONObject().put("action", "ask_user").put("text", answer).put("result", "ok"))
                     continue
@@ -332,7 +368,7 @@ class AgentService : AccessibilityService() {
                 .put("result", if (ok) "ok" else "failed")
                 .put("app", lastPackage))
         }
-        say("I stopped after 30 steps. Tap the mic to tell me what to do next.")
+        sayAndWait("I stopped after 30 steps. Tell me what to do next.")
     }
 
     // ============================================================ actions

@@ -352,17 +352,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ===================== Voice =====================
 
+    // Conversation mode: after each spoken reply the mic opens again by itself,
+    // until the user says "stop"/"bas", stays silent twice, or taps the mic.
+    var handsFree by mutableStateOf(prefs.handsFree)
+        private set
+    private var conversation = false
+    private var silentTries = 0
+
+    fun updateHandsFree(v: Boolean) { handsFree = v; prefs.handsFree = v; if (!v) conversation = false }
+
     fun onMicPressed() {
         if (!prefs.micConsent) {
             showConsent = true
             return
         }
         when (assistant) {
-            AssistantState.Listening -> speech.stop()
+            AssistantState.Listening -> {
+                if (conversation) {
+                    conversation = false
+                    speech.cancel()
+                    assistant = AssistantState.Ready
+                    reply = "Stopped listening. Tap the microphone when you need me."
+                } else speech.stop()
+            }
             AssistantState.Processing -> Unit
-            AssistantState.Ready -> startListening()
+            AssistantState.Ready -> {
+                conversation = handsFree
+                silentTries = 0
+                startListening()
+            }
         }
     }
+
+    private fun listenAgainIfTalking() {
+        if (conversation && handsFree && assistant == AssistantState.Ready && !showConsent) startListening()
+    }
+
+    private val stopWords = setOf("stop", "cancel", "bas", "ruk jao", "band karo", "that's all", "thats all",
+        "thank you", "thanks", "shukriya", "kuch nahi", "nothing")
+
+    private val otherApps = Regex("\\b(food ?panda|cheetay|kfc app|mcdonald'?s app|careem|daraz)\\b", RegexOption.IGNORE_CASE)
 
     fun onConsentAnswered(agreed: Boolean) {
         showConsent = false
@@ -393,6 +422,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             onResult = { text -> onTranscript(text) },
             onError = { code, message ->
                 assistant = AssistantState.Ready
+                val silence = code == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
+                    code == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                if (conversation && silence && silentTries < 1) {
+                    silentTries++
+                    viewModelScope.launch { kotlinx.coroutines.delay(300); listenAgainIfTalking() }
+                    return@start
+                }
+                if (conversation && silence) {
+                    conversation = false
+                    reply = "I'll stop listening now. Tap the microphone when you need me."
+                    return@start
+                }
+                conversation = false
                 studyTask?.let { it.recognitionFailures++ }
                 logStudy("recognition_failure", JSONObject().put("errorCode", code))
                 registerFailure(message)
@@ -402,6 +444,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Also used by the "type instead" text box, which helps testing on an emulator. */
     fun onTranscript(text: String) {
+        silentTries = 0
+        val spoken = text.trim().lowercase().trimEnd('.', '!')
+        if (conversation && spoken in stopWords) {
+            conversation = false
+            transcript = text
+            say("Okay. Tap the microphone when you need me.")
+            return
+        }
+        // Requests about another app (e.g. Foodpanda) go to the screen agent.
+        if (otherApps.containsMatchIn(text)) {
+            transcript = text
+            val agent = com.hci.voicefood.agent.AgentService.instance
+            if (agent != null) {
+                conversation = false
+                reply = "Okay, doing that in the other app. The red bubble will keep you posted."
+                agent.startGoal(text)
+            } else {
+                conversation = false
+                say("To do that in Foodpanda, turn on the voice agent in Settings first.")
+            }
+            return
+        }
         val r = restaurant
         transcript = text
         assistant = AssistantState.Processing
@@ -590,7 +654,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun say(text: String) {
         reply = text
-        if (speakReplies) speaker.speak(text)
+        if (speakReplies) speaker.speak(text) { listenAgainIfTalking() }
+        else viewModelScope.launch { kotlinx.coroutines.delay(700); listenAgainIfTalking() }
     }
 
     fun repeatReply() {

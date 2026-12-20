@@ -42,6 +42,11 @@ class Prefs(context: Context) {
         get() = sp.getString("serverUrl", "") ?: ""
         set(v) = sp.edit().putString("serverUrl", v).apply()
 
+    /** Keep listening after each reply (conversation mode). */
+    var handsFree: Boolean
+        get() = sp.getBoolean("handsFree", true)
+        set(v) = sp.edit().putBoolean("handsFree", v).apply()
+
     var participantId: String
         get() = sp.getString("participantId", "") ?: ""
         set(v) = sp.edit().putString("participantId", v).apply()
