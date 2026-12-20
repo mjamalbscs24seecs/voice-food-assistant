@@ -445,8 +445,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Also used by the "type instead" text box, which helps testing on an emulator. */
     fun onTranscript(text: String) {
         silentTries = 0
-        val spoken = text.trim().lowercase().trimEnd('.', '!')
-        if (conversation && spoken in stopWords) {
+        if (com.hci.voicefood.speech.StopWords.isStop(text)) {
             conversation = false
             transcript = text
             say("Okay. Tap the microphone when you need me.")

@@ -61,8 +61,6 @@ class AgentService : AccessibilityService() {
         @Volatile var instance: AgentService? = null
             private set
 
-        private val STOP_WORDS = setOf("stop", "cancel", "ruk jao", "band karo", "bas", "that's all", "thats all",
-            "thank you", "thanks", "shukriya", "nothing", "no", "nahi", "kuch nahi")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -204,6 +202,8 @@ class AgentService : AccessibilityService() {
     }
 
     private fun stopTask(message: String) {
+        watchJob?.cancel()
+        watchJob = null
         job?.cancel()
         job = null
         recognizer?.cancel()
@@ -219,7 +219,8 @@ class AgentService : AccessibilityService() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     /** Listens once and returns what was said, or null. */
-    private suspend fun listen(prompt: String): String? {
+    /** Listens once and returns what was said, or null. With a null [prompt] it listens quietly (stop watch). */
+    private suspend fun listen(prompt: String?): String? {
         if (!micAllowed()) {
             setStatus("Open the Voice Food app once and allow the microphone.")
             speaker.speak("Please open the Voice Food app once and allow the microphone.")
@@ -229,8 +230,7 @@ class AgentService : AccessibilityService() {
             setStatus("Speech recognition is not available on this phone.")
             return null
         }
-        setStatus(prompt)
-        setListening(true)
+        if (prompt != null) { setStatus(prompt); setListening(true) }
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
         val heard = suspendCancellableCoroutine<String?> { cont ->
             r.setRecognitionListener(object : RecognitionListener {
@@ -240,8 +240,11 @@ class AgentService : AccessibilityService() {
                 }
                 override fun onError(error: Int) { if (cont.isActive) cont.resume(null) }
                 override fun onPartialResults(partialResults: Bundle?) {
-                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                        ?.takeIf { it.isNotBlank() }?.let { setStatus("\"$it\"") }
+                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (prompt == null) {
+                        // Stop as soon as "stop" is heard, without waiting for the end of speech.
+                        if (isStop(p) && cont.isActive) cont.resume(p)
+                    } else p?.takeIf { it.isNotBlank() }?.let { setStatus("\"$it\"") }
                 }
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
@@ -258,7 +261,7 @@ class AgentService : AccessibilityService() {
             r.startListening(intent)
             cont.invokeOnCancellation { r.cancel() }
         }
-        setListening(false)
+        if (prompt != null) setListening(false)
         return heard
     }
 
@@ -276,7 +279,33 @@ class AgentService : AccessibilityService() {
         if (prefs.speakReplies) speaker.speakAndWait(text) else delay(800)
     }
 
-    private fun isStop(text: String) = text.trim().lowercase().trimEnd('.', '!') in STOP_WORDS
+    private fun isStop(text: String) = com.hci.voicefood.speech.StopWords.isStop(text)
+
+    // ------------------------------------------------------------ "stop" while the agent works
+    // While the agent taps and talks, the mic keeps listening quietly for "stop" / "bas" / "ruk jao".
+    private var watchJob: Job? = null
+
+    private fun startStopWatch() {
+        if (!micAllowed() || watchJob?.isActive == true) return
+        watchJob = scope.launch {
+            while (isActive && running) {
+                val heard = listen(null)
+                if (!isActive) break
+                if (isStop(heard)) {
+                    watchJob = null
+                    stopTask("Okay, stopped.")
+                    break
+                }
+                if (heard == null) delay(250)
+            }
+        }
+    }
+
+    private fun stopStopWatch() {
+        watchJob?.cancel()
+        watchJob = null
+        recognizer?.cancel()
+    }
 
     // ============================================================ the agent loop
 
@@ -296,7 +325,8 @@ class AgentService : AccessibilityService() {
             }
             if (isStop(goal)) { sayAndWait("Okay."); break }
             silent = 0
-            runAgent(goal)
+            startStopWatch()
+            try { runAgent(goal) } finally { stopStopWatch() }
             goal = listen("Anything else? Listening...")
         }
         setListening(false)
@@ -346,8 +376,10 @@ class AgentService : AccessibilityService() {
             when (action) {
                 "done" -> { sayAndWait(sentence.ifBlank { "Done." }); return }
                 "ask_user" -> {
+                    stopStopWatch()
                     sayAndWait(sentence.ifBlank { "What should I do?" })
                     val answer = listen("Listening for your answer...")
+                    startStopWatch()
                     if (answer == null || isStop(answer)) { sayAndWait("Okay, stopped."); return }
                     answers.put(answer)
                     history.put(JSONObject().put("action", "ask_user").put("text", answer).put("result", "ok"))
