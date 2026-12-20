@@ -586,11 +586,17 @@ fun SettingsScreen(vm: AppViewModel) {
 
             SectionTitle("Voice agent in other apps")
             val ctx = androidx.compose.ui.platform.LocalContext.current
-            val agentOn = remember(vm.screen) {
+            fun agentEnabled(): Boolean {
                 val enabled = android.provider.Settings.Secure.getString(
                     ctx.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 ).orEmpty()
-                enabled.contains("${ctx.packageName}/") && enabled.contains("AgentService")
+                return com.hci.voicefood.agent.AgentService.instance != null ||
+                    (enabled.contains("${ctx.packageName}/") && enabled.contains("AgentService"))
+            }
+            var agentOn by remember { mutableStateOf(agentEnabled()) }
+            // Re-check every 2 seconds so the screen updates after you come back from Android's settings.
+            LaunchedEffect(Unit) {
+                while (true) { kotlinx.coroutines.delay(2000); agentOn = agentEnabled() }
             }
             Text(
                 if (agentOn) "The agent is on. A red mic bubble floats over every app. Tap it and say, for example: " +
@@ -618,6 +624,12 @@ fun SettingsScreen(vm: AppViewModel) {
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(if (agentOn) "Agent settings" else "Turn on agent") }
+                if (agentOn) {
+                    OutlinedButton(
+                        onClick = { com.hci.voicefood.agent.AgentService.instance?.resetBubble() },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Show bubble") }
+                }
                 OutlinedButton(
                     onClick = {
                         ctx.startActivity(

@@ -158,9 +158,11 @@ class AgentService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = resources.displayMetrics.widthPixels - size - dp(12)
-            y = resources.displayMetrics.heightPixels / 3
+            val sp = getSharedPreferences("voicefood", MODE_PRIVATE)
+            x = sp.getInt("bubbleX", resources.displayMetrics.widthPixels - size - dp(12))
+            y = sp.getInt("bubbleY", resources.displayMetrics.heightPixels / 3)
         }
+        clamp(lp, size)
 
         // Drag to move, tap to start or stop.
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
@@ -172,17 +174,43 @@ class AgentService : AccessibilityService() {
                     if (moved || dx * dx + dy * dy > dp(8) * dp(8)) {
                         moved = true
                         lp.x = startX + dx.toInt(); lp.y = startY + dy.toInt()
+                        clamp(lp, size)
                         runCatching { wm.updateViewLayout(box, lp) }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> { if (!moved) onBubbleTap(); true }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) onBubbleTap()
+                    else getSharedPreferences("voicefood", MODE_PRIVATE).edit()
+                        .putInt("bubbleX", lp.x).putInt("bubbleY", lp.y).apply()
+                    true
+                }
                 else -> false
             }
         }
 
         runCatching { wm.addView(box, lp) }
         overlay = box; bubble = mic; status = label; params = lp
+    }
+
+    /** Keeps the bubble fully on screen, below the status bar and above the navigation bar. */
+    private fun clamp(lp: WindowManager.LayoutParams, size: Int) {
+        val dm = resources.displayMetrics
+        lp.x = lp.x.coerceIn(0, (dm.widthPixels - size).coerceAtLeast(0))
+        lp.y = lp.y.coerceIn(dp(48), (dm.heightPixels - size - dp(96)).coerceAtLeast(dp(48)))
+    }
+
+    /** Called from the app's Settings: put the bubble back on the right side, in view. */
+    fun resetBubble() {
+        scope.launch {
+            getSharedPreferences("voicefood", MODE_PRIVATE).edit().remove("bubbleX").remove("bubbleY").apply()
+            overlay?.let { runCatching { windowManager?.removeView(it) } }
+            overlay = null
+            showBubble()
+            setStatus("I'm here. Tap me and speak.")
+            delay(3000)
+            if (!running) setStatus(null)
+        }
     }
 
     private fun setStatus(text: String?) {
