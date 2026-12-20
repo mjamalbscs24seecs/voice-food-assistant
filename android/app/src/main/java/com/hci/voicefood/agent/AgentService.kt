@@ -235,7 +235,9 @@ class AgentService : AccessibilityService() {
         val heard = suspendCancellableCoroutine<String?> { cont ->
             r.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    val all = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                    if (prompt != null) lastAlternatives = all.take(5)
+                    val text = all.firstOrNull()
                     if (cont.isActive) cont.resume(text?.takeIf { it.isNotBlank() })
                 }
                 override fun onError(error: Int) { if (cont.isActive) cont.resume(null) }
@@ -257,6 +259,7 @@ class AgentService : AccessibilityService() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.recognitionLanguage)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                com.hci.voicefood.speech.FoodWords.apply(this)
             }
             r.startListening(intent)
             cont.invokeOnCancellation { r.cancel() }
@@ -284,6 +287,10 @@ class AgentService : AccessibilityService() {
     // ------------------------------------------------------------ "stop" while the agent works
     // While the agent taps and talks, the mic keeps listening quietly for "stop" / "bas" / "ruk jao".
     private var watchJob: Job? = null
+
+    /** What the recognizer thought you might have said, best first; sent to the planner to fix mishearing. */
+    private var lastAlternatives: List<String> = emptyList()
+    private var goalAlternatives: List<String> = emptyList()
 
     private fun startStopWatch() {
         if (!micAllowed() || watchJob?.isActive == true) return
@@ -325,6 +332,7 @@ class AgentService : AccessibilityService() {
             }
             if (isStop(goal)) { sayAndWait("Okay."); break }
             silent = 0
+            goalAlternatives = if (lastAlternatives.firstOrNull() == goal) lastAlternatives else listOf(goal)
             startStopWatch()
             try { runAgent(goal) } finally { stopStopWatch() }
             goal = listen("Anything else? Listening...")
@@ -346,10 +354,14 @@ class AgentService : AccessibilityService() {
 
             val snap = ScreenReader.read(rootInActiveWindow)
             lastPackage = snap.packageName
+            rememberApp(snap.packageName)
             val body = JSONObject()
                 .put("goal", goal)
                 .put("history", history)
                 .put("answers", answers)
+                .put("heard", JSONArray(goalAlternatives))
+                .put("apps", JSONArray(installedApps()))
+                .put("recentApp", recentApp)
                 .put("screen", JSONObject()
                     .put("package", snap.packageName)
                     .put("appName", appName(snap.packageName))
@@ -411,6 +423,7 @@ class AgentService : AccessibilityService() {
             "type" -> snap.node(target)?.let { type(it, text, submit) } ?: false
             "scroll" -> scroll(if (target >= 0) snap.node(target) else null, direction != "up", snap)
             "back" -> performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            "home" -> performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             "open_app" -> openApp(text)
             "wait" -> { delay(1500); true }
             else -> false
@@ -478,6 +491,35 @@ class AgentService : AccessibilityService() {
         val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return runCatching { startActivity(intent) }.isSuccess
+    }
+
+    // ------------------------------------------------------------ installed and recent apps
+
+    private var appsCache: List<String>? = null
+
+    /** Names of apps on the home screen, so "Bheem app" can be matched to "Brim". */
+    private fun installedApps(): List<String> = appsCache ?: run {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        packageManager.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .map { it.loadLabel(packageManager).toString() }
+            .distinct().sorted().take(150)
+            .also { appsCache = it }
+    }
+
+    private val homePackage: String by lazy {
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            ?.activityInfo?.packageName.orEmpty()
+    }
+
+    /** The last app (other than this one and the home screen) the agent worked in. */
+    private val recentApp: String
+        get() = getSharedPreferences("voicefood", MODE_PRIVATE).getString("agentRecentApp", "").orEmpty()
+
+    private fun rememberApp(pkg: String) {
+        if (pkg.isBlank() || pkg == packageName || pkg == homePackage || pkg.startsWith("com.android.systemui")) return
+        val name = appName(pkg).ifBlank { return }
+        getSharedPreferences("voicefood", MODE_PRIVATE).edit().putString("agentRecentApp", name).apply()
     }
 
     private fun appName(pkg: String): String = runCatching {

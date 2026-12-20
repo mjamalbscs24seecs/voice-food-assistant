@@ -67,8 +67,31 @@ test('rejects unknown actions and missing elements', () => {
   assert.strictEqual(guardAction({ action: 'tap', target: 99, say: '' }, []).action, 'scroll');
 });
 
-test('leaves the assistant app and opens Foodpanda when no app is named', async () => {
-  const r = await planStep({ goal: 'cheap zinger burger add to cart', screen: { package: 'com.hci.voicefood', elements: [{ i: 0, text: 'Start voice order', click: true }] }, history: [] });
-  assert.strictEqual(r.action, 'open_app');
-  assert.strictEqual(r.text, 'foodpanda');
+test('leaves the assistant app: recent app, similar name, or asks', async () => {
+  const screen = { package: 'com.hci.voicefood', elements: [{ i: 0, text: 'Start voice order', click: true }] };
+  let r = await planStep({ goal: 'cheap zinger burger add to cart', screen, history: [], recentApp: 'Cheezious' });
+  assert.deepStrictEqual([r.action, r.text], ['open_app', 'Cheezious']);
+  r = await planStep({ goal: 'cheap zinger burger add to cart', screen, history: [] });
+  assert.strictEqual(r.action, 'ask_user');
+});
+
+test('chit-chat does nothing, go back presses back once', async () => {
+  const screen = { package: 'com.blink.brim', elements: [{ i: 0, text: 'Add to Cart', click: true }] };
+  let r = await planStep({ goal: 'hello can you hear me', screen, history: [] });
+  assert.strictEqual(r.action, 'done');
+  r = await planStep({ goal: 'okay go back', screen, history: [] });
+  assert.strictEqual(r.action, 'back');
+  r = await planStep({ goal: 'okay go back', screen, history: [{ action: 'back', result: 'ok' }] });
+  assert.strictEqual(r.action, 'done');
+});
+
+test('a failed open_app asks instead of repeating', async () => {
+  const r = await planStep({ goal: 'order from foodpanda', screen: { package: 'com.google.android.apps.nexuslauncher', elements: [] }, history: [{ action: 'open_app', text: 'foodpanda', result: 'failed' }] });
+  assert.strictEqual(r.action, 'ask_user');
+});
+
+test('after 4 scrolls it uses the search box', async () => {
+  const history = Array.from({ length: 4 }, () => ({ action: 'scroll', result: 'ok' }));
+  const r = await planStep({ goal: 'add chicken strips', screen: { package: 'com.blink.cheezious', elements: [{ i: 0, desc: 'Search', edit: true }] }, history });
+  assert.deepStrictEqual([r.action, r.text], ['type', 'chicken strips']);
 });
