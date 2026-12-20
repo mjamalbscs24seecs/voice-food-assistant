@@ -279,7 +279,7 @@ class AgentService : AccessibilityService() {
         if (prefs.speakReplies) speaker.speakAndWait(text) else delay(800)
     }
 
-    private fun isStop(text: String) = com.hci.voicefood.speech.StopWords.isStop(text)
+    private fun isStop(text: String?) = com.hci.voicefood.speech.StopWords.isStop(text)
 
     // ------------------------------------------------------------ "stop" while the agent works
     // While the agent taps and talks, the mic keeps listening quietly for "stop" / "bas" / "ruk jao".
