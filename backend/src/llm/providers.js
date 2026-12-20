@@ -34,19 +34,33 @@ function requireKey(name) {
 const providers = {
   async gemini(userMessage, timeoutMs, opts = {}) {
     const key = requireKey('GEMINI_API_KEY');
-    const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-    const data = await postJson(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      { 'x-goog-api-key': key },
-      {
-        systemInstruction: { parts: [{ text: opts.system || SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: opts.schema || GEMINI_SCHEMA }
-      },
-      timeoutMs
-    );
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    return parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('');
+    // Try the configured model first, then fallbacks when Google says the model is busy (503),
+    // rate-limited (429) or unavailable to this key (404 / "no longer available").
+    const models = [process.env.GEMINI_MODEL || 'gemini-flash-latest',
+      ...String(process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.5-flash-lite').split(',')]
+      .map((m) => m.trim()).filter((m, i, a) => m && a.indexOf(m) === i);
+    let lastErr;
+    for (const model of models) {
+      try {
+        const data = await postJson(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          { 'x-goog-api-key': key },
+          {
+            systemInstruction: { parts: [{ text: opts.system || SYSTEM_PROMPT }] },
+            contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+            generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: opts.schema || GEMINI_SCHEMA }
+          },
+          timeoutMs
+        );
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        return parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('');
+      } catch (err) {
+        lastErr = err;
+        if (!/HTTP (404|429|503)|no longer available|not found/i.test(err.message)) throw err;
+        console.warn(`[llm] gemini model ${model} unavailable, trying next: ${err.message.slice(0, 120)}`);
+      }
+    }
+    throw lastErr;
   },
 
   async claude(userMessage, timeoutMs, opts = {}) {
